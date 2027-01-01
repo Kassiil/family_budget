@@ -1,0 +1,23 @@
+{
+  "name": "Семейный бюджет",
+  "short_name": "Бюджет",
+  "description": "Учёт доходов, расходов, счетов и накоплений семьи",
+  "id": "/family-budget/",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "any",
+  "background_color": "#05070f",
+  "theme_color": "#0c1222",
+  "lang": "ru",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Новый расход", "url": "./?new=expense" },
+    { "name": "Аналитика", "url": "./?view=analytics" }
+  ]
+}
