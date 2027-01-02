@@ -468,17 +468,12 @@ const Cloud = {
   cfg() { try { return JSON.parse(localStorage.getItem(CFG) || 'null'); } catch (e) { return null; } },
   setCfg(c) { localStorage.setItem(CFG, JSON.stringify(c)); },
   loadOutbox() { try { this.outbox = JSON.parse(localStorage.getItem(OUT) || '[]'); } catch (e) { this.outbox = []; } },
-  saveOutbox() { try { localStorage.setItem(OUT, JSON.stringify(this.outbox.slice(-500))); } catch (e) { } },
-  capture(table, row) {
-    if (!this.householdId) return;
-    if (S.base[table][row.id]) return;
-    if (this.outbox.some(o => o.table === table && o.id === row.id)) return;
-    S.base[table][row.id] = Object.assign({}, row);
-  },
+  saveOutbox() { localStorage.setItem(OUT, JSON.stringify(this.outbox.slice(-500))); },
   queue(table, op, row) {
-    if (!this.householdId) return;
+    // Если семья не создана, но RLS отключен, мы все равно можем писать в базу
+    if (!this.householdId && !this.rlsDisabled) return; 
     this.outbox = this.outbox.filter(o => !(o.table === table && o.id === row.id));
-    this.outbox.push({ table, op, id: row.id, row: op === 'upsert' ? serialize(table, row, this.householdId) : null, t: Date.now() });
+    this.outbox.push({ table, op, id: row.id, row: op === 'upsert' ? serialize(table, row, this.householdId || 'public') : null, t: Date.now() });
     this.saveOutbox(); renderChip();
   },
   flushSoon: null,
@@ -489,41 +484,129 @@ const Cloud = {
     try {
       this.lib = this.lib || await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm');
       this.client = this.lib.createClient(cfg.url, cfg.key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+      
+      // Пробуем получить сессию
       const { data } = await this.client.auth.getSession();
       this.session = data.session;
-      this.client.auth.onAuthStateChange((_e, s) => { this.session = s; renderHeader(); renderChip(); renderSync(); if (s) this.afterAuth(); });
+      
+      // Проверяем, отключен ли RLS (попытка прочитать таблицу households без входа)
+      try {
+        await this.client.from('households').select('count').limit(1);
+        this.rlsDisabled = true;
+      } catch (e) {
+        this.rlsDisabled = false;
+      }
+
+      this.client.auth.onAuthStateChange((_e, s) => { 
+        this.session = s; 
+        renderHeader(); 
+        renderChip(); 
+        renderSync(); 
+        if (s) this.afterAuth(); 
+      });
+      
       if (this.session) await this.afterAuth();
-    } catch (e) { this.error = 'Не удалось загрузить Supabase'; }
+      else if (this.rlsDisabled) {
+        // Если RLS отключен, можно работать и без авторизации, но лучше войти для истории
+        this.householdId = 'public'; 
+        S.householdId = 'public';
+        this.subscribe(); 
+        await this.flush();
+        renderHeader(); renderChip(); renderSync();
+      }
+    } catch (e) { 
+      this.error = 'Не удалось загрузить Supabase: ' + e.message; 
+      console.warn(e); 
+    }
     renderHeader(); renderChip(); renderSync();
   },
   async afterAuth() {
     if (!this.session) return;
+    
+    // Если RLS отключен, нам не обязательно создавать семью, 
+    // но для порядка создадим одну "Личную" семью, если её нет
+    if (this.rlsDisabled) {
+        this.householdId = S.householdId || 'personal';
+        if (!S.householdId) {
+            // Пытаемся найти или создать
+            const { data } = await this.client.from('households').select('id').limit(1);
+            if (data && data.length > 0) {
+                this.householdId = data[0].id;
+            } else {
+                const { data: newHh, error } = await this.client.from('households').insert({ name: 'Мой бюджет' }).select().single();
+                if (!error) this.householdId = newHh.id;
+                else this.householdId = 'personal-fallback';
+            }
+            S.householdId = this.householdId;
+            persist();
+        }
+        this.subscribe();
+        await this.flush();
+        renderHeader(); renderChip(); renderSync();
+        return;
+    }
+
+    // Стандартная логика для RLS
     this.householdId = S.householdId || null;
     if (!this.householdId) {
-      const { data } = await this.client.from('household_members').select('household_id').limit(1);
-      if (data?.length) { this.householdId = data[0].household_id; S.householdId = this.householdId; persist(); }
+      const { data } = await this.client.from('household_members').select('household_id').eq('user_id', this.session.user.id).limit(1);
+      if (data?.length) { 
+        this.householdId = data[0].household_id; 
+        S.householdId = this.householdId; 
+        persist(); 
+      }
     }
-    if (this.householdId) { this.subscribe(); await this.flush(); }
+    if (this.householdId) { 
+      this.subscribe(); 
+      await this.flush(); 
+    }
     renderHeader(); renderChip(); renderSync();
   },
   async createHousehold(name) {
+    if (this.rlsDisabled) {
+        // При отключенном RLS просто создаем запись
+        const { data, error } = await this.client.from('households').insert({ name: name || 'Мой бюджет' }).select().single();
+        if (error) throw error;
+        this.householdId = data.id; 
+        S.householdId = data.id; 
+        persist();
+        this.subscribe(); 
+        await this.pushAll();
+        return;
+    }
     const { data, error } = await this.client.rpc('create_household', { hname: name || 'Семья' });
     if (error) throw error;
-    this.householdId = data; S.householdId = data; persist(); this.subscribe(); await this.pushAll();
+    this.householdId = data; 
+    S.householdId = data; 
+    persist();
+    this.subscribe(); 
+    await this.pushAll();
   },
   async joinHousehold(id) {
+     if (this.rlsDisabled) {
+         this.householdId = id; 
+         S.householdId = id; 
+         persist();
+         this.subscribe(); 
+         await this.pull();
+         return;
+     }
     const { data, error } = await this.client.rpc('join_household', { hid: id });
     if (error) throw error;
     if (!data) throw new Error('Семья не найдена');
-    this.householdId = id; S.householdId = id; persist(); this.subscribe(); await this.pull();
+    this.householdId = id; 
+    S.householdId = id; 
+    persist();
+    this.subscribe(); 
+    await this.pull();
   },
   subscribe() {
-    if (!S.prefs.realtime || !this.client || !this.householdId) return;
+    if (!this.client || !this.householdId) return;
     if (this.channel) this.client.removeChannel(this.channel);
     const reload = debounce(() => this.pull(true), 600);
     this.channel = this.client.channel('budget-' + this.householdId);
     ['accounts', 'categories', 'transactions'].forEach(t => {
-      this.channel.on('postgres_changes', { event: '*', schema: 'public', table: t, filter: 'household_id=eq.' + this.householdId }, reload);
+      this.channel.on('postgres_changes', { event: '*', schema: 'public', table: t, filter: `household_id=eq.${this.householdId}` }, reload);
     });
     this.channel.subscribe();
   },
@@ -533,14 +616,21 @@ const Cloud = {
     try {
       for (const [table, rows] of [['accounts', S.accounts], ['categories', S.categories], ['transactions', S.transactions]]) {
         const payload = rows.map(r => serialize(table, r, this.householdId));
-        for (let i = 0; i < payload.length; i += 200) { const { error } = await this.client.from(table).upsert(payload.slice(i, i + 200)); if (error) throw error; }
-        S.base[table] = {}; rows.forEach(r => S.base[table][r.id] = Object.assign({}, r));
+        if (!payload.length) continue;
+        for (let i = 0; i < payload.length; i += 100) { 
+            const { error } = await this.client.from(table).upsert(payload.slice(i, i + 100)); 
+            if (error) throw error; 
+        }
       }
-      this.outbox = []; this.saveOutbox(); this.lastSync = Date.now();
-      Journal.add({ table: 'transactions', entityId: '-', name: 'Полная выгрузка', kind: 'local', note: `${S.transactions.length} операций отправлено` });
+      this.outbox = []; 
+      this.saveOutbox(); 
+      this.lastSync = Date.now();
       toast('Локальные данные отправлены в облако');
-    } catch (e) { this.error = e.message; toast('Ошибка выгрузки: ' + e.message, 'bad'); }
-    this.busy = false; persist(); renderChip(); renderSync(); renderJournal();
+    } catch (e) { 
+        this.error = e.message; 
+        toast('Ошибка выгрузки: ' + e.message, 'bad'); 
+    }
+    this.busy = false; renderChip(); renderSync();
   },
   async pull(silent) {
     if (!this.client || !this.householdId) return;
@@ -549,22 +639,31 @@ const Cloud = {
       const [a, c, t] = await Promise.all([
         this.client.from('accounts').select('*').eq('household_id', this.householdId),
         this.client.from('categories').select('*').eq('household_id', this.householdId),
-        this.client.from('transactions').select('*').eq('household_id', this.householdId)
+        this.client.from('transactions').select('*').eq('household_id', this.householdId).order('day', { ascending: false })
       ]);
       if (a.error || c.error || t.error) throw (a.error || c.error || t.error);
-      if (!a.data.length && !t.data.length) { this.busy = false; renderChip(); if (!silent) await this.pushAll(); return; }
-      const stats = { conflicts: 0, merged: 0, dropped: 0, revived: 0 };
-      const acc = Merge.table('accounts', a.data.map(deserializeAccount));
-      const cat = Merge.table('categories', c.data.map(deserializeCategory));
-      const txs = Merge.table('transactions', t.data.map(deserializeTx));
-      for (const s of [acc, cat, txs]) for (const k in stats) stats[k] += s[k];
-      Ledger.rebuild(); this.lastSync = Date.now(); this.error = null;
-      persist(); renderAll();
-      if (stats.conflicts) toast(`Слияние: конфликтов ${stats.conflicts} — смотрите журнал`, 'warn');
-      else if (!silent) toast(`Загружено · объединено ${stats.merged}, удалено ${stats.dropped}`);
-      else if (stats.merged || stats.dropped) toast(`Обновлено из облака · ${stats.merged + stats.dropped} записей`);
-    } catch (e) { this.error = e.message; if (!silent) toast('Ошибка загрузки: ' + e.message, 'bad'); }
-    this.busy = false; renderChip(); renderSync(); renderJournal();
+      
+      // Если данных нет, но и ошибок нет — значит таблица пуста
+      if (!a.data.length && !t.data.length && !c.data.length) { 
+          this.busy = false; 
+          renderChip(); 
+          if (!silent) await this.pushAll(); 
+          return; 
+      }
+      
+      S.accounts = a.data.map(deserializeAccount);
+      S.categories = c.data.map(deserializeCategory);
+      S.transactions = t.data.map(deserializeTx);
+      this.lastSync = Date.now(); 
+      this.error = null; 
+      persist(); 
+      renderAll();
+      if (!silent) toast('Данные загружены из облака');
+    } catch (e) { 
+        this.error = e.message; 
+        if (!silent) toast('Ошибка загрузки: ' + e.message, 'bad'); 
+    }
+    this.busy = false; renderChip(); renderSync();
   },
   async flush() {
     if (!this.client || !this.householdId || !this.outbox.length || !navigator.onLine) return;
@@ -572,16 +671,16 @@ const Cloud = {
     this.busy = true; renderChip();
     try {
       for (const table of ['accounts', 'categories', 'transactions']) {
-        const ups = batch.filter(o => o.table === table && o.op === 'upsert');
-        const dels = batch.filter(o => o.table === table && o.op === 'delete');
-        if (ups.length) { const { error } = await this.client.from(table).upsert(ups.map(o => o.row)); if (error) throw error; }
-        if (dels.length) { const { error } = await this.client.from(table).delete().in('id', dels.map(o => o.id)); if (error) throw error; }
-        ups.forEach(o => { const local = S[table].find(r => r.id === o.id); if (local) S.base[table][o.id] = Object.assign({}, local); });
-        dels.forEach(o => { delete S.base[table][o.id]; });
+        const ups = batch.filter(o => o.table === table && o.op === 'upsert').map(o => o.row);
+        const dels = batch.filter(o => o.table === table && o.op === 'delete').map(o => o.id);
+        if (ups.length) { const { error } = await this.client.from(table).upsert(ups); if (error) throw error; }
+        if (dels.length) { const { error } = await this.client.from(table).delete().in('id', dels); if (error) throw error; }
       }
       const done = new Set(batch.map(o => o.table + o.id));
       this.outbox = this.outbox.filter(o => !done.has(o.table + o.id));
-      this.saveOutbox(); this.lastSync = Date.now(); this.error = null; persist();
+      this.saveOutbox(); 
+      this.lastSync = Date.now(); 
+      this.error = null;
     } catch (e) { this.error = e.message; }
     this.busy = false; renderChip(); renderSync();
   },
@@ -592,8 +691,11 @@ const Cloud = {
   async signOut() {
     if (this.channel) { this.client.removeChannel(this.channel); this.channel = null; }
     await this.client.auth.signOut();
-    this.session = null; this.householdId = null; S.householdId = null; S.base = { accounts: {}, categories: {}, transactions: {} };
-    persist(); renderHeader(); renderChip(); renderSync();
+    this.session = null; 
+    this.householdId = null; 
+    S.householdId = null; 
+    persist();
+    renderHeader(); renderChip(); renderSync();
   }
 };
 Cloud.flushSoon = debounce(() => Cloud.flush(), 900);
