@@ -1,4 +1,4 @@
-const VERSION = 'budget-v8';
+const VERSION = 'budget-v9';
 const SHELL = [
   './', './index.html', './styles.css', './app.js', './manifest.json',
   './icon.svg', './icon-192.svg', './icon-512.svg', './icon-maskable.svg'
