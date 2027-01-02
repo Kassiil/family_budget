@@ -470,7 +470,10 @@ const Cloud = {
   loadOutbox() { try { this.outbox = JSON.parse(localStorage.getItem(OUT) || '[]'); } catch (e) { this.outbox = []; } },
   saveOutbox() { localStorage.setItem(OUT, JSON.stringify(this.outbox.slice(-500))); },
   queue(table, op, row) {
-    if (!this.householdId) return;
+    if (!this.householdId) {
+      console.warn('Cloud.queue: householdId не установлен, данные не будут синхронизированы');
+      return;
+    }
     this.outbox = this.outbox.filter(o => !(o.table === table && o.id === row.id));
     this.outbox.push({ table, op, id: row.id, row: op === 'upsert' ? serialize(table, row, this.householdId) : null, t: Date.now() });
     this.saveOutbox(); renderChip();
@@ -491,23 +494,77 @@ const Cloud = {
         if (s) this.afterAuth();
       });
       if (this.session) await this.afterAuth();
-    } catch (e) { this.error = 'Не удалось загрузить Supabase: ' + e.message; }
+    } catch (e) { 
+      this.error = 'Не удалось загрузить Supabase: ' + e.message;
+      console.error('Cloud.init error:', e);
+      toast(this.error, 'bad');
+    }
     renderHeader(); renderChip(); renderSync();
   },
   async afterAuth() {
-    if (!this.session) return;
-    this.householdId = S.householdId || null;
-    if (!this.householdId) {
-      const { data } = await this.client.from('households').select('id').limit(1);
-      if (data?.length) { this.householdId = data[0].id; }
-      else {
-        const { data: newHh, error } = await this.client.from('households').insert({ name: 'Мой бюджет' }).select().single();
-        if (!error) this.householdId = newHh.id;
-      }
-      S.householdId = this.householdId; persist();
+    if (!this.session) {
+      console.log('Cloud.afterAuth: сессия отсутствует');
+      return;
     }
-    if (this.householdId) { this.subscribe(); await this.flush(); }
-    renderHeader(); renderChip(); renderSync();
+    
+    console.log('Cloud.afterAuth: начинаем инициализацию семьи');
+    
+    // Если householdId уже есть в состоянии, используем его
+    if (S.householdId) {
+      this.householdId = S.householdId;
+      console.log('Cloud.afterAuth: используем существующий householdId:', this.householdId);
+      this.subscribe();
+      await this.flush();
+      renderHeader(); renderChip(); renderSync();
+      return;
+    }
+    
+    // Пытаемся найти существующую семью
+    try {
+      const { data, error } = await this.client.from('households').select('id').limit(1);
+      if (error) {
+        console.error('Cloud.afterAuth: ошибка при поиске семьи:', error);
+        toast('Ошибка при поиске семьи: ' + error.message, 'bad');
+        return;
+      }
+      
+      if (data && data.length > 0) {
+        this.householdId = data[0].id;
+        S.householdId = this.householdId;
+        persist();
+        console.log('Cloud.afterAuth: найдена существующая семья:', this.householdId);
+        this.subscribe();
+        await this.flush();
+        renderHeader(); renderChip(); renderSync();
+        return;
+      }
+      
+      // Если семьи нет, создаём новую
+      console.log('Cloud.afterAuth: создаём новую семью');
+      const { data: newHh, error: createError } = await this.client.from('households')
+        .insert({ name: 'Мой бюджет' })
+        .select()
+        .single();
+      
+      if (createError) {
+        console.error('Cloud.afterAuth: ошибка при создании семьи:', createError);
+        toast('Ошибка при создании семьи: ' + createError.message + '. Проверьте, что RLS отключён.', 'bad');
+        return;
+      }
+      
+      this.householdId = newHh.id;
+      S.householdId = this.householdId;
+      persist();
+      console.log('Cloud.afterAuth: семья создана:', this.householdId);
+      this.subscribe();
+      await this.flush();
+      renderHeader(); renderChip(); renderSync();
+      toast('Семья создана, начинаем синхронизацию');
+      
+    } catch (e) {
+      console.error('Cloud.afterAuth: неожиданная ошибка:', e);
+      toast('Неожиданная ошибка: ' + e.message, 'bad');
+    }
   },
   async signUp(email, password) {
     const { data, error } = await this.client.auth.signUp({ email, password });
@@ -526,7 +583,10 @@ const Cloud = {
     return data;
   },
   subscribe() {
-    if (!this.client || !this.householdId) return;
+    if (!this.client || !this.householdId) {
+      console.warn('Cloud.subscribe: client или householdId отсутствуют');
+      return;
+    }
     if (this.channel) this.client.removeChannel(this.channel);
     const reload = debounce(() => this.pull(true), 600);
     this.channel = this.client.channel('budget-' + this.householdId);
@@ -536,24 +596,47 @@ const Cloud = {
     this.channel.subscribe();
   },
   async pushAll() {
-    if (!this.client || !this.householdId) return;
+    if (!this.client) {
+      toast('Supabase не подключён', 'bad');
+      return;
+    }
+    if (!this.householdId) {
+      toast('Семья не создана. Попробуйте выйти и войти заново.', 'bad');
+      console.error('Cloud.pushAll: householdId не установлен');
+      return;
+    }
+    
     this.busy = true; this.error = null; renderChip();
     try {
+      let totalPushed = 0;
       for (const [table, rows] of [['accounts', S.accounts], ['categories', S.categories], ['transactions', S.transactions]]) {
         const payload = rows.map(r => serialize(table, r, this.householdId));
         if (!payload.length) continue;
         for (let i = 0; i < payload.length; i += 100) {
           const { error } = await this.client.from(table).upsert(payload.slice(i, i + 100));
           if (error) throw error;
+          totalPushed += Math.min(100, payload.length - i);
         }
       }
       this.outbox = []; this.saveOutbox(); this.lastSync = Date.now();
-      toast('Локальные данные отправлены в облако');
-    } catch (e) { this.error = e.message; toast('Ошибка выгрузки: ' + e.message, 'bad'); }
+      toast(`Отправлено в облако: ${totalPushed} записей`);
+    } catch (e) { 
+      this.error = e.message; 
+      console.error('Cloud.pushAll error:', e);
+      toast('Ошибка выгрузки: ' + e.message, 'bad'); 
+    }
     this.busy = false; renderChip(); renderSync();
   },
   async pull(silent) {
-    if (!this.client || !this.householdId) return;
+    if (!this.client) {
+      if (!silent) toast('Supabase не подключён', 'bad');
+      return;
+    }
+    if (!this.householdId) {
+      if (!silent) toast('Семья не создана', 'bad');
+      return;
+    }
+    
     this.busy = true; renderChip();
     try {
       const [a, c, t] = await Promise.all([
@@ -562,17 +645,26 @@ const Cloud = {
         this.client.from('transactions').select('*').eq('household_id', this.householdId).order('day', { ascending: false })
       ]);
       if (a.error || c.error || t.error) throw (a.error || c.error || t.error);
+      
       if (!a.data.length && !t.data.length && !c.data.length) {
         this.busy = false; renderChip();
-        if (!silent) await this.pushAll();
+        if (!silent) {
+          toast('В облаке пока нет данных. Отправьте локальные данные.');
+          await this.pushAll();
+        }
         return;
       }
+      
       S.accounts = a.data.map(deserializeAccount);
       S.categories = c.data.map(deserializeCategory);
       S.transactions = t.data.map(deserializeTx);
       this.lastSync = Date.now(); this.error = null; persist(); renderAll();
       if (!silent) toast('Данные загружены из облака');
-    } catch (e) { this.error = e.message; if (!silent) toast('Ошибка загрузки: ' + e.message, 'bad'); }
+    } catch (e) { 
+      this.error = e.message; 
+      console.error('Cloud.pull error:', e);
+      if (!silent) toast('Ошибка загрузки: ' + e.message, 'bad'); 
+    }
     this.busy = false; renderChip(); renderSync();
   },
   async flush() {
@@ -589,7 +681,10 @@ const Cloud = {
       const done = new Set(batch.map(o => o.table + o.id));
       this.outbox = this.outbox.filter(o => !done.has(o.table + o.id));
       this.saveOutbox(); this.lastSync = Date.now(); this.error = null;
-    } catch (e) { this.error = e.message; }
+    } catch (e) { 
+      this.error = e.message; 
+      console.error('Cloud.flush error:', e);
+    }
     this.busy = false; renderChip(); renderSync();
   },
   async signOut() {
