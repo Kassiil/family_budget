@@ -470,10 +470,9 @@ const Cloud = {
   loadOutbox() { try { this.outbox = JSON.parse(localStorage.getItem(OUT) || '[]'); } catch (e) { this.outbox = []; } },
   saveOutbox() { localStorage.setItem(OUT, JSON.stringify(this.outbox.slice(-500))); },
   queue(table, op, row) {
-    // Если семья не создана, но RLS отключен, мы все равно можем писать в базу
-    if (!this.householdId && !this.rlsDisabled) return; 
+    if (!this.householdId) return;
     this.outbox = this.outbox.filter(o => !(o.table === table && o.id === row.id));
-    this.outbox.push({ table, op, id: row.id, row: op === 'upsert' ? serialize(table, row, this.householdId || 'public') : null, t: Date.now() });
+    this.outbox.push({ table, op, id: row.id, row: op === 'upsert' ? serialize(table, row, this.householdId) : null, t: Date.now() });
     this.saveOutbox(); renderChip();
   },
   flushSoon: null,
@@ -484,121 +483,47 @@ const Cloud = {
     try {
       this.lib = this.lib || await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm');
       this.client = this.lib.createClient(cfg.url, cfg.key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
-      
-      // Пробуем получить сессию
       const { data } = await this.client.auth.getSession();
       this.session = data.session;
-      
-      // Проверяем, отключен ли RLS (попытка прочитать таблицу households без входа)
-      try {
-        await this.client.from('households').select('count').limit(1);
-        this.rlsDisabled = true;
-      } catch (e) {
-        this.rlsDisabled = false;
-      }
-
-      this.client.auth.onAuthStateChange((_e, s) => { 
-        this.session = s; 
-        renderHeader(); 
-        renderChip(); 
-        renderSync(); 
-        if (s) this.afterAuth(); 
-      });
-      
-      if (this.session) await this.afterAuth();
-      else if (this.rlsDisabled) {
-        // Если RLS отключен, можно работать и без авторизации, но лучше войти для истории
-        this.householdId = 'public'; 
-        S.householdId = 'public';
-        this.subscribe(); 
-        await this.flush();
+      this.client.auth.onAuthStateChange((_e, s) => {
+        this.session = s;
         renderHeader(); renderChip(); renderSync();
-      }
-    } catch (e) { 
-      this.error = 'Не удалось загрузить Supabase: ' + e.message; 
-      console.warn(e); 
-    }
+        if (s) this.afterAuth();
+      });
+      if (this.session) await this.afterAuth();
+    } catch (e) { this.error = 'Не удалось загрузить Supabase: ' + e.message; }
     renderHeader(); renderChip(); renderSync();
   },
   async afterAuth() {
     if (!this.session) return;
-    
-    // Если RLS отключен, нам не обязательно создавать семью, 
-    // но для порядка создадим одну "Личную" семью, если её нет
-    if (this.rlsDisabled) {
-        this.householdId = S.householdId || 'personal';
-        if (!S.householdId) {
-            // Пытаемся найти или создать
-            const { data } = await this.client.from('households').select('id').limit(1);
-            if (data && data.length > 0) {
-                this.householdId = data[0].id;
-            } else {
-                const { data: newHh, error } = await this.client.from('households').insert({ name: 'Мой бюджет' }).select().single();
-                if (!error) this.householdId = newHh.id;
-                else this.householdId = 'personal-fallback';
-            }
-            S.householdId = this.householdId;
-            persist();
-        }
-        this.subscribe();
-        await this.flush();
-        renderHeader(); renderChip(); renderSync();
-        return;
-    }
-
-    // Стандартная логика для RLS
     this.householdId = S.householdId || null;
     if (!this.householdId) {
-      const { data } = await this.client.from('household_members').select('household_id').eq('user_id', this.session.user.id).limit(1);
-      if (data?.length) { 
-        this.householdId = data[0].household_id; 
-        S.householdId = this.householdId; 
-        persist(); 
+      const { data } = await this.client.from('households').select('id').limit(1);
+      if (data?.length) { this.householdId = data[0].id; }
+      else {
+        const { data: newHh, error } = await this.client.from('households').insert({ name: 'Мой бюджет' }).select().single();
+        if (!error) this.householdId = newHh.id;
       }
+      S.householdId = this.householdId; persist();
     }
-    if (this.householdId) { 
-      this.subscribe(); 
-      await this.flush(); 
-    }
+    if (this.householdId) { this.subscribe(); await this.flush(); }
     renderHeader(); renderChip(); renderSync();
   },
-  async createHousehold(name) {
-    if (this.rlsDisabled) {
-        // При отключенном RLS просто создаем запись
-        const { data, error } = await this.client.from('households').insert({ name: name || 'Мой бюджет' }).select().single();
-        if (error) throw error;
-        this.householdId = data.id; 
-        S.householdId = data.id; 
-        persist();
-        this.subscribe(); 
-        await this.pushAll();
-        return;
+  async signUp(email, password) {
+    const { data, error } = await this.client.auth.signUp({ email, password });
+    if (error) throw error;
+    if (data.session) {
+      this.session = data.session;
+      await this.afterAuth();
     }
-    const { data, error } = await this.client.rpc('create_household', { hname: name || 'Семья' });
-    if (error) throw error;
-    this.householdId = data; 
-    S.householdId = data; 
-    persist();
-    this.subscribe(); 
-    await this.pushAll();
+    return data;
   },
-  async joinHousehold(id) {
-     if (this.rlsDisabled) {
-         this.householdId = id; 
-         S.householdId = id; 
-         persist();
-         this.subscribe(); 
-         await this.pull();
-         return;
-     }
-    const { data, error } = await this.client.rpc('join_household', { hid: id });
+  async signIn(email, password) {
+    const { data, error } = await this.client.auth.signInWithPassword({ email, password });
     if (error) throw error;
-    if (!data) throw new Error('Семья не найдена');
-    this.householdId = id; 
-    S.householdId = id; 
-    persist();
-    this.subscribe(); 
-    await this.pull();
+    this.session = data.session;
+    await this.afterAuth();
+    return data;
   },
   subscribe() {
     if (!this.client || !this.householdId) return;
@@ -617,19 +542,14 @@ const Cloud = {
       for (const [table, rows] of [['accounts', S.accounts], ['categories', S.categories], ['transactions', S.transactions]]) {
         const payload = rows.map(r => serialize(table, r, this.householdId));
         if (!payload.length) continue;
-        for (let i = 0; i < payload.length; i += 100) { 
-            const { error } = await this.client.from(table).upsert(payload.slice(i, i + 100)); 
-            if (error) throw error; 
+        for (let i = 0; i < payload.length; i += 100) {
+          const { error } = await this.client.from(table).upsert(payload.slice(i, i + 100));
+          if (error) throw error;
         }
       }
-      this.outbox = []; 
-      this.saveOutbox(); 
-      this.lastSync = Date.now();
+      this.outbox = []; this.saveOutbox(); this.lastSync = Date.now();
       toast('Локальные данные отправлены в облако');
-    } catch (e) { 
-        this.error = e.message; 
-        toast('Ошибка выгрузки: ' + e.message, 'bad'); 
-    }
+    } catch (e) { this.error = e.message; toast('Ошибка выгрузки: ' + e.message, 'bad'); }
     this.busy = false; renderChip(); renderSync();
   },
   async pull(silent) {
@@ -642,27 +562,17 @@ const Cloud = {
         this.client.from('transactions').select('*').eq('household_id', this.householdId).order('day', { ascending: false })
       ]);
       if (a.error || c.error || t.error) throw (a.error || c.error || t.error);
-      
-      // Если данных нет, но и ошибок нет — значит таблица пуста
-      if (!a.data.length && !t.data.length && !c.data.length) { 
-          this.busy = false; 
-          renderChip(); 
-          if (!silent) await this.pushAll(); 
-          return; 
+      if (!a.data.length && !t.data.length && !c.data.length) {
+        this.busy = false; renderChip();
+        if (!silent) await this.pushAll();
+        return;
       }
-      
       S.accounts = a.data.map(deserializeAccount);
       S.categories = c.data.map(deserializeCategory);
       S.transactions = t.data.map(deserializeTx);
-      this.lastSync = Date.now(); 
-      this.error = null; 
-      persist(); 
-      renderAll();
+      this.lastSync = Date.now(); this.error = null; persist(); renderAll();
       if (!silent) toast('Данные загружены из облака');
-    } catch (e) { 
-        this.error = e.message; 
-        if (!silent) toast('Ошибка загрузки: ' + e.message, 'bad'); 
-    }
+    } catch (e) { this.error = e.message; if (!silent) toast('Ошибка загрузки: ' + e.message, 'bad'); }
     this.busy = false; renderChip(); renderSync();
   },
   async flush() {
@@ -678,23 +588,14 @@ const Cloud = {
       }
       const done = new Set(batch.map(o => o.table + o.id));
       this.outbox = this.outbox.filter(o => !done.has(o.table + o.id));
-      this.saveOutbox(); 
-      this.lastSync = Date.now(); 
-      this.error = null;
+      this.saveOutbox(); this.lastSync = Date.now(); this.error = null;
     } catch (e) { this.error = e.message; }
     this.busy = false; renderChip(); renderSync();
-  },
-  async signIn(email) {
-    const { error } = await this.client.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split('#')[0].split('?')[0] } });
-    if (error) throw error;
   },
   async signOut() {
     if (this.channel) { this.client.removeChannel(this.channel); this.channel = null; }
     await this.client.auth.signOut();
-    this.session = null; 
-    this.householdId = null; 
-    S.householdId = null; 
-    persist();
+    this.session = null; this.householdId = null; S.householdId = null; persist();
     renderHeader(); renderChip(); renderSync();
   }
 };
@@ -1583,37 +1484,68 @@ function bulkExport() {
 function renderSync() {
   const host = $('#syncBody'); if (!host) return;
   const cfg = Cloud.cfg();
-  $('#cloudState').textContent = Cloud.session ? (Cloud.householdId ? 'семья подключена' : 'вход выполнен') : (cfg ? 'ожидает входа' : 'не подключено');
+  $('#cloudState').textContent = Cloud.session ? 'вход выполнен' : (cfg ? 'ожидает входа' : 'не подключено');
+
   if (!cfg) {
-    host.innerHTML = `<p class="fineprint" style="margin:0 0 12px">Приложение работает офлайн и хранит данные в браузере. Подключите Supabase, чтобы бюджет стал общим для семьи.</p>
-      <div class="sync-form"><div class="field"><label>Project URL</label><input id="sbUrl" placeholder="https://xxxx.supabase.co"></div>
+    host.innerHTML = `<p class="fineprint" style="margin:0 0 12px">Приложение работает офлайн. Подключите Supabase, чтобы бюджет синхронизировался между устройствами.</p>
+      <div class="sync-form">
+        <div class="field"><label>Project URL</label><input id="sbUrl" placeholder="https://xxxx.supabase.co"></div>
         <div class="field"><label>Anon public key</label><input id="sbKey" placeholder="eyJhbGciOi..."></div>
         <button class="btn-primary" data-act="sb-connect">Подключить</button></div>
-      <ol class="steps"><li>Создайте бесплатный проект на <code>supabase.com</code>.</li><li>В SQL Editor выполните файл <code>supabase.sql</code>.</li><li>Settings → API: скопируйте <code>Project URL</code> и <code>anon public</code>.</li><li>Authentication → URL Configuration: добавьте адрес приложения в Redirect URLs.</li></ol>`;
+      <ol class="steps"><li>Создайте проект на <code>supabase.com</code>.</li>
+        <li>SQL Editor → выполните <code>supabase.sql</code>.</li>
+        <li>Authentication → Providers → Email → выключите <b>Confirm email</b> → Save.</li>
+        <li>Settings → API: скопируйте URL и <code>anon public</code>.</li></ol>`;
     return;
   }
+
   if (!Cloud.session) {
     host.innerHTML = `<div class="sync-status"><span class="big">Проект подключён</span><span class="sm mono">${esc(cfg.url)}</span></div>
-      <div class="sync-form" style="grid-template-columns:1fr auto"><div class="field"><label>Электронная почта</label><input id="sbEmail" type="email" placeholder="you@mail.ru"></div><button class="btn-primary" data-act="sb-login">Отправить ссылку</button></div>
-      <p class="fineprint">Пришлём одноразовую ссылку для входа — пароль не нужен. Откройте её на этом устройстве.</p>
-      <div class="inline-actions" style="margin-top:10px"><button class="ghost-btn danger" data-act="sb-reset">Отключить проект</button></div>`;
+      <div class="tabs" id="authTabs" style="margin-bottom:12px">
+        <button class="tabx on" data-auth="signin">Войти</button>
+        <button class="tabx" data-auth="signup">Регистрация</button>
+      </div>
+      <div class="sync-form" style="grid-template-columns:1fr">
+        <div class="field"><label>Электронная почта</label><input id="sbEmail" type="email" placeholder="you@mail.ru" autocomplete="email"></div>
+      </div>
+      <div class="sync-form" style="grid-template-columns:1fr;margin-top:8px">
+        <div class="field"><label>Пароль</label><input id="sbPass" type="password" placeholder="Минимум 6 символов" autocomplete="current-password"></div>
+      </div>
+      <div class="inline-actions" style="margin-top:12px">
+        <button class="btn-primary" id="sbAuthBtn" data-act="sb-auth">Войти</button>
+        <button class="ghost-btn danger" data-act="sb-reset">Отключить проект</button>
+      </div>
+      <p class="fineprint" id="authHint">Введите email и пароль, с которым регистрировались. На других устройствах — те же данные.</p>`;
+
+    $('#sbPass').addEventListener('keydown', e => { if (e.key === 'Enter') $('#sbAuthBtn').click(); });
+    $('#authTabs').onclick = e => {
+      const b = e.target.closest('[data-auth]'); if (!b) return;
+      $$('#authTabs .tabx').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      const isSignUp = b.dataset.auth === 'signup';
+      $('#sbAuthBtn').textContent = isSignUp ? 'Зарегистрироваться' : 'Войти';
+      $('#sbAuthBtn').dataset.act = 'sb-auth';
+      $('#sbAuthBtn').dataset.mode = isSignUp ? 'signup' : 'signin';
+      $('#sbPass').autocomplete = isSignUp ? 'new-password' : 'current-password';
+      $('#authHint').textContent = isSignUp
+        ? 'Создаст новый аккаунт. Email и пароль используйте потом на других устройствах для входа.'
+        : 'Введите email и пароль, с которым регистрировались. На других устройствах — те же данные.';
+    };
+    $('#sbAuthBtn').dataset.mode = 'signin';
     return;
   }
+
   const email = Cloud.session.user?.email || '';
-  if (!Cloud.householdId) {
-    host.innerHTML = `<div class="sync-status"><span class="big">${esc(email)}</span><span class="sm">вход выполнен</span></div>
-      <p class="fineprint" style="margin:0 0 12px">Создайте семью и отправьте данные в облако — или присоединитесь по коду.</p>
-      <div class="sync-form" style="grid-template-columns:1fr auto"><div class="field"><label>Название семьи</label><input id="hhName" placeholder="Семья Сергея"></div><button class="btn-primary" data-act="hh-create">Создать</button></div>
-      <div class="sync-form" style="grid-template-columns:1fr auto;margin-top:10px"><div class="field"><label>Код семьи</label><input id="hhJoin" placeholder="uuid с другого устройства"></div><button class="ghost-btn" data-act="hh-join">Присоединиться</button></div>
-      <div class="inline-actions" style="margin-top:12px"><button class="ghost-btn" data-act="sb-logout">Выйти</button></div>`;
-    return;
-  }
-  const pending = Object.keys(S.base.transactions).length;
-  host.innerHTML = `<div class="sync-status"><span class="big">${esc(email)}</span><span class="sm">синхронизация ${stamp(Cloud.lastSync)}</span><span style="flex:1"></span><span class="sm">${Cloud.outbox.length ? Cloud.outbox.length + ' в очереди' : 'всё отправлено'} · баз для слияния: ${pending}</span></div>
-    <div class="field" style="margin-bottom:10px"><label>Код семьи — отправьте супруге</label>
-      <div style="display:flex;gap:8px;align-items:center"><span class="mono" style="flex:1">${esc(Cloud.householdId)}</span><button class="ghost-btn" data-act="hh-copy">Копировать</button></div></div>
-    <div class="data-actions"><button class="ghost-btn" data-act="sb-pull">Слить с облаком</button><button class="ghost-btn" data-act="sb-push">Отправить локальные</button><button class="ghost-btn" data-act="sb-flush">Отправить очередь</button><button class="ghost-btn danger" data-act="sb-logout">Выйти</button></div>
-    ${Cloud.error ? `<p class="fineprint" style="color:var(--bad)">Ошибка: ${esc(Cloud.error)}</p>` : ''}`;
+  host.innerHTML = `<div class="sync-status"><span class="big">${esc(email)}</span>
+      <span class="sm">синхронизация ${stamp(Cloud.lastSync)}</span><span style="flex:1"></span>
+      <span class="sm">${Cloud.outbox.length ? Cloud.outbox.length + ' в очереди' : 'всё отправлено'}</span></div>
+    <div class="data-actions" style="margin-top:10px">
+      <button class="ghost-btn" data-act="sb-pull">Загрузить из облака</button>
+      <button class="ghost-btn" data-act="sb-push">Отправить локальные</button>
+      <button class="ghost-btn" data-act="sb-flush">Отправить очередь</button>
+      <button class="ghost-btn danger" data-act="sb-logout">Выйти</button></div>
+    ${Cloud.error ? `<p class="fineprint" style="color:var(--bad);margin-top:10px">Ошибка: ${esc(Cloud.error)}</p>` : ''}
+    <p class="fineprint">На других устройствах: подключите тот же проект и войдите с тем же email и паролем.</p>`;
 }
 function renderJournal() {
   const host = $('#journalBody'); if (!host) return;
@@ -1897,10 +1829,29 @@ document.addEventListener('click', async e => {
       Cloud.setCfg({ url, key }); toast('Проект подключён'); await Cloud.init(); renderAll(); break;
     }
     case 'sb-reset': localStorage.removeItem(CFG); Cloud.client = null; Cloud.session = null; Cloud.householdId = null; renderAll(); break;
-    case 'sb-login': {
+    case 'sb-auth': {
       const email = $('#sbEmail').value.trim();
+      const password = $('#sbPass').value;
+      const mode = $('#sbAuthBtn').dataset.mode || 'signin';
       if (!/^\S+@\S+\.\S+$/.test(email)) { toast('Введите корректный email', 'bad'); break; }
-      try { await Cloud.signIn(email); toast('Ссылка для входа отправлена на ' + email); } catch (err) { toast(err.message, 'bad'); } break;
+      if (password.length < 6) { toast('Пароль должен быть не короче 6 символов', 'bad'); break; }
+      try {
+        if (mode === 'signup') {
+          await Cloud.signUp(email, password);
+          toast('Регистрация успешна — вход выполнен');
+        } else {
+          await Cloud.signIn(email, password);
+          toast('Вход выполнен');
+        }
+        renderAll();
+      } catch (err) {
+        const msg = err.message || String(err);
+        if (/invalid login credentials/i.test(msg)) toast('Неверный email или пароль', 'bad');
+        else if (/user already registered/i.test(msg)) toast('Такой email уже зарегистрирован — переключитесь на «Войти»', 'bad');
+        else if (/email not confirmed/i.test(msg)) toast('Email не подтверждён. Проверьте почту или отключите Confirm email в Supabase', 'bad');
+        else toast(msg, 'bad');
+      }
+      break;
     }
     case 'sb-logout': await Cloud.signOut(); break;
     case 'hh-create': try { await Cloud.createHousehold($('#hhName').value.trim()); toast('Семья создана'); renderAll(); } catch (err) { toast(err.message, 'bad'); } break;
