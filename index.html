@@ -1,93 +1,94 @@
 <!DOCTYPE html>
-<html lang="ru" data-theme="dark" data-density="cozy">
+<html lang="ru">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Семейный бюджет</title>
 <meta name="theme-color" content="#0c1222">
 <meta name="description" content="Учёт доходов, расходов, счетов и накоплений семьи">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Бюджет">
 <link rel="manifest" href="manifest.json">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icon.svg">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%230c1222'/%3E%3Cpath d='M36 74V26h20a16 16 0 0 1 0 32H30' fill='none' stroke='%2322e39a' stroke-width='9' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M26 52h30M26 63h22' fill='none' stroke='%233fb9ff' stroke-width='7' stroke-linecap='round'/%3E%3Ccircle cx='72' cy='30' r='5' fill='%23ffb43d'/%3E%3C/svg%3E" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <div class="aura" aria-hidden="true"><span class="a1"></span><span class="a2"></span><span class="a3"></span></div>
 <div class="grain" aria-hidden="true"></div>
 
-<header class="topbar">
-  <div class="brand">
-    <span class="brand-mark" aria-hidden="true">
-      <svg viewBox="0 0 24 24"><path d="M8 20V4h5.2a4.4 4.4 0 0 1 0 8.8H6.4"/><path d="M5 13.4h7.4M5 16.6h5.2"/></svg>
-    </span>
-    <span class="brand-text"><b>Бюджет</b><i id="householdLabel">локальное хранилище</i></span>
-  </div>
-
-  <div class="period">
-    <button class="pd-arrow" data-act="period-prev" aria-label="Предыдущий месяц"></button>
-    <select id="periodSelect" class="pd-select" aria-label="Период"></select>
-    <button class="pd-arrow" data-act="period-next" aria-label="Следующий месяц"></button>
-  </div>
-
-  <div class="top-actions">
-    <button class="chip" id="syncChip" data-act="goto-sync"><span class="dot"></span><span id="syncText">—</span></button>
-    <button class="btn-primary btn-add" data-act="quick-focus"><span class="plus"></span><span class="lbl">Операция</span></button>
-  </div>
-</header>
+<div class="topwrap"><header class="topbar" id="topbar"></header></div>
 
 <main class="shell">
 
-  <!-- ОПЕРАЦИИ -->
   <section class="view active" id="view-ops">
-    <div class="kpis" id="opsKpis"></div>
+    <div class="kpis k3" id="opsKpis"></div>
+    <div class="ops-main">
+      <form class="card quick" id="quickForm" autocomplete="off">
+        <div class="seg">
+          <button type="button" data-act="set-type" data-prefix="q" data-type="expense" class="on-expense">Расход</button>
+          <button type="button" data-act="set-type" data-prefix="q" data-type="income">Доход</button>
+          <button type="button" data-act="set-type" data-prefix="q" data-type="transfer">Перевод</button>
+        </div>
+        <div id="qFields" data-type="expense"></div>
+        <button type="submit" class="btn-primary wide" id="qSubmit">Добавить расход</button>
+      </form>
 
-    <div class="ops-grid">
-      <div class="ops-main">
-        <form class="card quick" id="quickForm" autocomplete="off">
-          <div class="card-head">
-            <h2>Новая операция</h2>
-            <span class="hint-key">N</span>
+      <div class="card list-card">
+        <div class="tools">
+          <div class="tools-head">
+            <div class="period-bar" id="periodBar"></div>
+            <button class="tool-btn" id="filtersBtn" data-act="toggle-filters" aria-expanded="false">
+              <svg viewBox="0 0 24 24"><path d="M4 7h9M17.5 7H20M4 12h2.5M11 12h9M4 17h9M17.5 17H20"/><circle cx="15" cy="7" r="2"/><circle cx="8.5" cy="12" r="2"/><circle cx="15" cy="17" r="2"/></svg>
+              <span class="tb-lbl">Фильтры</span><span class="cnt" id="filtersCnt" hidden>0</span>
+            </button>
+            <button class="tool-btn" id="selectToggle" data-act="toggle-select">
+              <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M8 12.5 11 15.5 16.5 9"/></svg>
+              <span class="tb-lbl">Выбрать</span>
+            </button>
           </div>
-          <div class="seg" data-seg="q">
-            <button type="button" data-act="set-type" data-prefix="q" data-type="expense" class="on-expense">Расход</button>
-            <button type="button" data-act="set-type" data-prefix="q" data-type="income">Доход</button>
-            <button type="button" data-act="set-type" data-prefix="q" data-type="transfer">Перевод</button>
-          </div>
-          <div id="qFields"></div>
-          <button type="submit" class="btn-primary wide" id="qSubmit">Добавить расход</button>
-        </form>
 
-        <div class="card list-card">
-          <div class="toolbar">
+          <div class="filters-panel" id="filtersPanel" hidden>
             <div class="search">
               <span class="s-ico" aria-hidden="true"></span>
               <input type="search" id="search" placeholder="Поиск: категория, счёт, комментарий, сумма" aria-label="Поиск">
-              <button class="s-clear" data-act="clear-search" aria-label="Очистить"></button>
+              <button class="s-clear" data-act="clear-search" aria-label="Очистить поиск"></button>
             </div>
-            <div class="filters">
-              <select id="fType" aria-label="Тип"></select>
+            <div class="frow">
+              <select id="fType" aria-label="Тип операции"></select>
               <select id="fAccount" aria-label="Счёт"></select>
               <select id="fCategory" aria-label="Категория"></select>
+            </div>
+            <div class="frow">
+              <div class="money-field"><span class="mf-label">от</span><input type="text" id="fMin" inputmode="decimal" placeholder="0" aria-label="Сумма от"></div>
+              <div class="money-field"><span class="mf-label">до</span><input type="text" id="fMax" inputmode="decimal" placeholder="∞" aria-label="Сумма до"></div>
               <select id="fSort" aria-label="Сортировка"></select>
-              <button class="ghost-btn" id="selectToggle" data-act="toggle-select">Выбрать</button>
+              <button class="ghost-btn reset-btn" data-act="reset-filters">Сбросить</button>
             </div>
             <div class="views" id="viewsRow"></div>
           </div>
 
-          <div class="bulkbar" id="bulkbar" hidden></div>
-          <div class="list" id="txList"></div>
-          <div class="list-foot" id="listFoot"></div>
+          <div class="active-chips" id="activeChips"></div>
         </div>
-      </div>
 
-      <aside class="ops-side" id="opsSide"></aside>
+        <div class="bulkbar" id="bulkbar" hidden></div>
+
+        <div class="list" id="txList">
+          <div class="list-viewport" id="txViewport"><div class="list-sizer" id="txSizer"></div></div>
+          <div id="txEmpty"></div>
+        </div>
+
+        <div class="list-foot" id="listFoot"></div>
+        <div class="list-more" id="listMore"></div>
+      </div>
     </div>
   </section>
 
-  <!-- АНАЛИТИКА -->
   <section class="view" id="view-analytics">
     <div class="range" id="rangeRow"></div>
     <div class="kpis" id="anKpis"></div>
@@ -101,7 +102,7 @@
         <div id="alloc"></div>
       </div>
       <div class="card chart-card span-12">
-        <div class="card-head"><h2>Доходы и расходы</h2><span class="sub">12 месяцев</span></div>
+        <div class="card-head"><h2>Доходы и расходы</h2><span class="sub">12 месяцев · нажмите столбец, чтобы открыть период</span></div>
         <div id="bars" class="chart-box wide"></div>
       </div>
       <div class="card chart-card span-7">
@@ -115,7 +116,6 @@
     </div>
   </section>
 
-  <!-- СЧЕТА -->
   <section class="view" id="view-accounts">
     <div class="hero-card">
       <div class="hero-left">
@@ -128,7 +128,6 @@
     <div id="accountsList"></div>
   </section>
 
-  <!-- НАСТРОЙКИ -->
   <section class="view" id="view-settings">
     <div class="settings-grid">
       <div class="card set-card span-12" id="syncCard">
@@ -136,52 +135,73 @@
         <div id="syncBody"></div>
       </div>
 
+      <div class="card set-card span-7">
+        <div class="card-head"><h2>Журнал синхронизации</h2><span class="sub" id="journalSub">трёхстороннее слияние</span></div>
+        <div id="journalBody"></div>
+      </div>
+
+      <div class="card set-card span-5">
+        <div class="card-head"><h2>Резервные копии</h2><span class="sub" id="backupSub">авто раз в сутки</span></div>
+        <div id="backupBody"></div>
+      </div>
+
       <div class="card set-card span-6">
-        <div class="card-head"><h2>Категории расходов</h2><span class="sub">перетащите за ручку</span></div>
-        <div class="cat-list" id="cats-expense"></div>
+        <div class="card-head"><h2>Категории расходов</h2><span class="sub">ручка — порядок</span></div>
+        <div class="cat-list sortable" id="cats-expense" data-sort="cats-expense"></div>
         <form class="add-row" data-add="expense"><input type="text" placeholder="Новая категория" aria-label="Новая категория расхода"><button class="btn-primary sq" type="submit">+</button></form>
       </div>
 
       <div class="card set-card span-6">
-        <div class="card-head"><h2>Категории доходов</h2><span class="sub">перетащите за ручку</span></div>
-        <div class="cat-list" id="cats-income"></div>
+        <div class="card-head"><h2>Категории доходов</h2><span class="sub">ручка — порядок</span></div>
+        <div class="cat-list sortable" id="cats-income" data-sort="cats-income"></div>
         <form class="add-row" data-add="income"><input type="text" placeholder="Новая категория" aria-label="Новая категория дохода"><button class="btn-primary sq" type="submit">+</button></form>
       </div>
 
       <div class="card set-card span-6">
-        <div class="card-head"><h2>Вид и поведение</h2></div>
-        <div class="opt-row"><span>Тема</span>
-          <div class="seg small" id="themeSeg">
-            <button type="button" data-act="theme" data-v="dark">Тёмная</button>
-            <button type="button" data-act="theme" data-v="light">Светлая</button>
-            <button type="button" data-act="theme" data-v="auto">Системная</button>
-          </div>
-        </div>
-        <div class="opt-row"><span>Плотность списков</span>
-          <div class="seg small" id="densitySeg">
-            <button type="button" data-act="density" data-v="cozy">Обычная</button>
-            <button type="button" data-act="density" data-v="compact">Компактная</button>
-          </div>
-        </div>
-        <div class="opt-row"><span>Живая синхронизация семьи</span>
-          <label class="switch"><input type="checkbox" id="realtimeToggle"><i></i></label>
-        </div>
-        <div class="opt-row"><span>Приложение</span>
-          <div class="inline-actions">
-            <button class="ghost-btn" data-act="install" id="installBtn" hidden>Установить</button>
-            <button class="ghost-btn" data-act="check-update">Проверить обновление</button>
-          </div>
-        </div>
+        <div class="card-head"><h2>Поведение</h2><span class="sub">применяется сразу</span></div>
+        <div class="opt-row"><span>Живая синхронизация семьи</span><label class="switch"><input type="checkbox" id="realtimeToggle"><i></i></label></div>
+        <div class="opt-row"><span>Подтверждать удаление</span><label class="switch"><input type="checkbox" id="confirmDeleteToggle"><i></i></label></div>
+        <div class="opt-row"><span>Ежедневный автобэкап</span><label class="switch"><input type="checkbox" id="autoBackupToggle"><i></i></label></div>
+        <div class="note">Конфликты решаются сравнением с последней синхронизированной версией: правки разных полей сливаются автоматически, спорные — по времени, с записью в журнал и возможностью отката.</div>
       </div>
 
       <div class="card set-card span-6">
+        <div class="card-head"><h2>Проверки кода</h2><span class="sub" id="testsSub">не запускались</span></div>
+        <div class="inline-actions" style="margin-bottom:10px">
+          <button class="ghost-btn" data-act="run-tests">Запустить тесты</button>
+          <button class="ghost-btn" data-act="stress-test">Нагрузить 10 000 операций</button>
+        </div>
+        <div id="testsBody"><p class="fineprint" style="margin:0">Проверяются расчёт балансов, инкрементальный пересчёт, фильтры, разбор сумм, границы периодов, слияние версий и окно рендеринга.</p></div>
+      </div>
+
+      <div class="card set-card span-6">
+        <div class="card-head"><h2>Приложение</h2><span class="sub" id="pwaState">—</span></div>
+        <div id="installBody"></div>
+        <div class="opt-row"><span>Версия приложения</span><div class="inline-actions"><button class="ghost-btn" data-act="check-update">Проверить обновление</button></div></div>
+      </div>
+
+      <div class="card set-card span-6">
+        <div class="card-head"><h2>Горячие клавиши</h2><span class="sub">на десктопе</span></div>
+        <div class="keys">
+          <div class="keyrow"><span class="kbd">N</span><span>Новая операция</span></div>
+          <div class="keyrow"><span class="kbd">F</span><span>Панель фильтров</span></div>
+          <div class="keyrow"><span class="kbd">/</span><span>Поиск</span></div>
+          <div class="keyrow"><span class="kbd">P</span><span>Выбор периода</span></div>
+          <div class="keyrow"><span class="kbd">S</span><span>Режим выбора</span></div>
+          <div class="keyrow"><span class="kbd">A</span><span>Выбрать все в режиме выбора</span></div>
+          <div class="keyrow"><span class="kbd">1</span><span class="kbd">4</span><span>Переключение вкладок</span></div>
+          <div class="keyrow"><span class="kbd">Esc</span><span>Закрыть окно или снять выбор</span></div>
+        </div>
+      </div>
+
+      <div class="card set-card span-12">
         <div class="card-head"><h2>Данные</h2><span class="sub" id="dataStats"></span></div>
         <div class="data-actions">
           <button class="ghost-btn" data-act="export-xlsx">Экспорт в Excel</button>
           <button class="ghost-btn" data-act="export-json">Резервная копия JSON</button>
           <button class="ghost-btn" data-act="import-json">Загрузить JSON</button>
           <button class="ghost-btn" data-act="reseed">Демо-данные</button>
-          <button class="ghost-btn danger" data-act="wipe">Стереть всё</button>
+          <button class="ghost-btn danger" data-act="wipe">Стереть операции</button>
         </div>
         <input type="file" id="importFile" accept="application/json,.json" hidden>
         <p class="fineprint">Данные хранятся в этом браузере и, при подключении, в вашем проекте Supabase. Резервная копия — обычный JSON, его можно положить в Obsidian или Git.</p>
@@ -191,23 +211,16 @@
 </main>
 
 <nav class="dock" aria-label="Разделы">
-  <button class="tab active" data-act="tab" data-view="ops">
-    <span class="ti"><svg viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="19" height="13.5" rx="3"/><path d="M2.5 10h19M6.5 15h4"/></svg></span><span>Операции</span>
-  </button>
-  <button class="tab" data-act="tab" data-view="analytics">
-    <span class="ti"><svg viewBox="0 0 24 24"><path d="M3.5 20.5h17M7 20.5v-7M12 20.5V6.5M17 20.5v-10"/></svg></span><span>Аналитика</span>
-  </button>
-  <button class="tab" data-act="tab" data-view="accounts">
-    <span class="ti"><svg viewBox="0 0 24 24"><path d="M3.5 9.5 12 4l8.5 5.5M5.5 10v7.5M10 10v7.5M14 10v7.5M18.5 10v7.5M3.5 20.5h17"/></svg></span><span>Счета</span>
-  </button>
-  <button class="tab" data-act="tab" data-view="settings">
-    <span class="ti"><svg viewBox="0 0 24 24"><path d="M4 7h9M17.5 7H20M4 12h2.5M11 12h9M4 17h9M17.5 17H20"/><circle cx="15" cy="7" r="2"/><circle cx="8.5" cy="12" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span>Настройки</span>
-  </button>
+  <button class="tab active" data-act="tab" data-view="ops"><span class="ti"><svg viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="19" height="13.5" rx="3"/><path d="M2.5 10h19M6.5 15h4"/></svg></span><span>Операции</span></button>
+  <button class="tab" data-act="tab" data-view="analytics"><span class="ti"><svg viewBox="0 0 24 24"><path d="M3.5 20.5h17M7 20.5v-7M12 20.5V6.5M17 20.5v-10"/></svg></span><span>Аналитика</span></button>
+  <button class="tab" data-act="tab" data-view="accounts"><span class="ti"><svg viewBox="0 0 24 24"><path d="M3.5 9.5 12 4l8.5 5.5M5.5 10v7.5M10 10v7.5M14 10v7.5M18.5 10v7.5M3.5 20.5h17"/></svg></span><span>Счета</span></button>
+  <button class="tab" data-act="tab" data-view="settings"><span class="ti"><svg viewBox="0 0 24 24"><path d="M4 7h9M17.5 7H20M4 12h2.5M11 12h9M4 17h9M17.5 17H20"/><circle cx="15" cy="7" r="2"/><circle cx="8.5" cy="12" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span>Настройки</span></button>
 </nav>
 
+<div class="cal-scrim" id="calScrim" data-act="cal-close"></div>
+<div class="cal" id="cal" role="dialog" aria-label="Выбор периода"></div>
 <div class="drawer-scrim" id="drawerScrim" data-act="close-drawer"></div>
 <aside class="drawer" id="drawer" aria-hidden="true"></aside>
-
 <div class="modal-scrim" id="modalScrim"><div class="modal" id="modal"></div></div>
 <div class="toasts" id="toasts"></div>
 
